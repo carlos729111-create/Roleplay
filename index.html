@@ -4005,129 +4005,149 @@ window.FARM={remote(i,owner,on){const s=F.all[i];if(!s||!GX)return;ensureVis();i
 })();
 </script>
 <script>
-/* ===== NPCs PILOTOS: 4 skins (gtastuff_skin30/32/33/39) andando de moto, cada moto de uma cor ===== */
+/* ===== NPCs PILOTOS DE MOTO: muitos, espalhados pelo mapa, cada moto de uma cor ===== */
 (()=>{
 const CFG={
- ids:['s30','s32','s33','s39'],                       /* chaves em dados_npcs.js */
- cores:[0xd91414,0x1450d9,0xf2c200,0x12a33a],         /* cor da pintura da moto de cada NPC: vermelha, azul, amarela, verde */
- vel:[9,11,10,12],                                    /* velocidade de cruzeiro (m/s) de cada um */
- dist:70,                                             /* se o NPC ficar mais longe que isso do jogador, reaparece perto */
- alt:1.8,                                             /* altura do piloto */
- sentaY:.07, sentaZ:0,                                /* ajuste fino: pelvis em relacao ao assento (cima, frente) */
- pe:[.24,-.10,-.18]                                   /* tornozelo em relacao ao motor: (lado, cima, frente) */
+ total:24,                                             /* quantos NPCs de moto ao mesmo tempo (aumente/diminua aqui) */
+ ids:['s30','s32','s33','s39'],                        /* skins de dados_npcs.js (se repetem entre os NPCs) */
+ cores:[0xd91414,0x1450d9,0xf2c200,0x12a33a,0xf27a0a,0x8a2be2,0xf2f2f2,0x00b5c9,0xe83e8c,0x6b4423,0x7a7a7a,0x111111], /* cores das motos */
+ velMin:8,velMax:14,                                   /* velocidade (m/s) */
+ rMin:35,rMax:110,                                     /* nascem entre rMin e rMax metros do jogador */
+ dist:140,                                             /* mais longe que isso: reaparece perto (assim o mapa todo tem motos por onde voce for) */
+ vis:105,                                              /* so desenha ate essa distancia */
+ alt:1.8,sentaY:.07,sentaZ:0,                          /* tamanho do piloto e ajuste fino do assento (cima, frente) */
+ pe:[.24,-.10,-.18]                                    /* tornozelo em relacao ao motor: (lado, cima, frente) */
 };
 const T=THREE,V=(x,y,z)=>new T.Vector3(x,y,z),Q=()=>new T.Quaternion();
 const b64=s=>{const b=atob(s),u=new Uint8Array(b.length);for(let i=0;i<b.length;i++)u[i]=b.charCodeAt(i);return u.buffer};
 const parse=buf=>new Promise(r=>{try{new T.GLTFLoader().parse(buf,'',g=>r(g.scene),()=>r(null))}catch(e){r(null)}});
-const wpos=o=>o.getWorldPosition(V()),wq=o=>o.getWorldQuaternion(Q());
-const NPCS=[];let GX=null,sc=null;
+const wpos=o=>o.getWorldPosition(V()),wq=o=>o.getWorldQuaternion(Q()),wait=ms=>new Promise(r=>setTimeout(r,ms));
+const NPCS=[];let GX=null,sc=null,BIKE=null,toastEl=null,toastT=0;
+function toast(t,ms){if(!toastEl){toastEl=document.createElement('div');toastEl.style.cssText='position:fixed;left:50%;transform:translateX(-50%);top:calc(env(safe-area-inset-top,0px) + 112px);z-index:20;background:rgba(0,0,0,.6);color:#fff;font:600 12px system-ui;padding:5px 12px;border-radius:12px;pointer-events:none;display:none';document.body.appendChild(toastEl)}
+ toastEl.textContent=t;toastEl.style.display='block';clearTimeout(toastT);toastT=setTimeout(()=>toastEl.style.display='none',ms||5000)}
 
-/* ---------- pose: gira o osso 'b' pra que o filho 'c' aponte na direcao 'tgt' (espaco do mundo) ---------- */
-function aim(root,b,c,tgt){root.updateMatrixWorld(true);
- const cur=wpos(c).sub(wpos(b)).normalize(),dq=Q().setFromUnitVectors(cur,tgt.clone().normalize());
+/* ---------- pose ---------- */
+function aim(root,b,c,tgt){root.updateMatrixWorld(true);const cur=wpos(c).sub(wpos(b)).normalize(),dq=Q().setFromUnitVectors(cur,tgt.clone().normalize());
  b.quaternion.copy(wq(b.parent).invert().multiply(dq.multiply(wq(b))));root.updateMatrixWorld(true)}
 function rotW(root,b,axis,ang){root.updateMatrixWorld(true);b.quaternion.copy(wq(b.parent).invert().multiply(Q().setFromAxisAngle(axis,ang).multiply(wq(b))));root.updateMatrixWorld(true)}
-/* IK de 2 ossos (coxa/canela, braco/antebraco) */
 function ik(root,a,b,c,tg,pole){root.updateMatrixWorld(true);
  const A=wpos(a),B=wpos(b),C=wpos(c),l1=A.distanceTo(B),l2=B.distanceTo(C),d=Math.max(.05,Math.min(A.distanceTo(tg),l1+l2-1e-3)),dir=tg.clone().sub(A).normalize();
  const x=(l1*l1-l2*l2+d*d)/(2*d),h=Math.sqrt(Math.max(l1*l1-x*x,0)),pl=pole.clone();pl.addScaledVector(dir,-pl.dot(dir)).normalize();
- const E=A.clone().addScaledVector(dir,x).addScaledVector(pl,h);
- aim(root,a,b,E.sub(A));aim(root,b,c,tg.clone().sub(wpos(b)))}
+ const E=A.clone().addScaledVector(dir,x).addScaledVector(pl,h);aim(root,a,b,E.sub(A));aim(root,b,c,tg.clone().sub(wpos(b)))}
 
-/* ---------- moto: clona a moto do jogo e pinta ---------- */
-const PINT={tanque:.0706,asa:.1373,rabeta:.0902,plastico:.0706,mudguard:.7294};/* peca -> cor original (so essas viram pintura) */
-function mkBike(cor){
- const Bk=window.__MOTOROOT.clone(true);Bk.updateMatrixWorld(true);const pm=new T.MeshLambertMaterial({color:cor,side:T.DoubleSide});
- Bk.traverse(m=>{if(!m.isMesh||!m.material||Array.isArray(m.material))return;let o=m.parent,nome='';while(o&&!nome){nome=o.name||'';o=o.parent}
-  const v=PINT[nome];if(v!==undefined&&Math.abs(m.material.color.r-v)<.002&&m.material.color.r===m.material.color.g)m.material=pm});
- return Bk}
+/* ---------- moto base (uma vez): junta as pecas por material -> poucas draw calls; rodas separadas ---------- */
+const PINT={tanque:.0706,asa:.1373,rabeta:.0902,plastico:.0706,mudguard:.7294};
+function prepBike(){
+ const root=window.__MOTOROOT.clone(true);root.updateMatrixWorld(true);
+ const inW=o=>{while(o){if(o.name==='wheel_front'||o.name==='wheel_rear')return true;o=o.parent}return false};
+ const nomeDe=m=>{let o=m.parent,n='';while(o&&!n){n=o.name||'';o=o.parent}return n};
+ const G=new Map();let paintRep=null;
+ root.traverse(m=>{if(!m.isMesh||!m.material||Array.isArray(m.material)||inW(m))return;const mt=m.material,c=mt.color,nome=nomeDe(m),v=PINT[nome];
+  const pa=v!==undefined&&c&&Math.abs(c.r-v)<.002&&c.r===c.g,key=pa?'PAINT':[c.getHex(),mt.opacity,mt.transparent,mt.metalness,mt.roughness,mt.side].join();
+  if(pa&&!paintRep)paintRep=mt;let e=G.get(key);if(!e)G.set(key,e={mat:mt,gs:[],paint:pa});
+  const g=m.geometry.clone();g.applyMatrix4(m.matrixWorld);if(!g.attributes.normal)g.computeVertexNormals();e.gs.push(g)});
+ let nv=0,ni=0;G.forEach(e=>e.gs.forEach(g=>{nv+=g.attributes.position.count;ni+=g.index?g.index.count:g.attributes.position.count}));
+ const P=new Float32Array(nv*3),N=new Float32Array(nv*3),I=new Uint32Array(ni),geo=new T.BufferGeometry(),mats=[],paintIdx=[];let vo=0,io=0,gi=0;
+ G.forEach(e=>{const st=io;e.gs.forEach(g=>{const n=g.attributes.position.count;P.set(g.attributes.position.array,vo*3);N.set(g.attributes.normal.array,vo*3);
+   if(g.index){const a=g.index.array;for(let k=0;k<a.length;k++)I[io+k]=a[k]+vo;io+=a.length}else{for(let k=0;k<n;k++)I[io+k]=vo+k;io+=n}vo+=n;g.dispose()});
+  geo.addGroup(st,io-st,gi);if(e.paint)paintIdx.push(gi);mats.push(e.mat);gi++});
+ geo.setAttribute('position',new T.BufferAttribute(P,3));geo.setAttribute('normal',new T.BufferAttribute(N,3));geo.setIndex(new T.BufferAttribute(I,1));
+ const wheels=['wheel_front','wheel_rear'].map(n=>{const o=root.getObjectByName(n);if(!o)return null;const wc=o.clone(true);o.matrixWorld.decompose(wc.position,wc.quaternion,wc.scale);
+  const ok=new T.Box3().setFromObject(o).getCenter(V()).distanceTo(wpos(o))<.08;return{wc,ok}}).filter(Boolean);
+ const bw=n=>{const o=root.getObjectByName(n);return o?wpos(o):null};
+ const seat=bw('ped_frontseat'),gr=bw('bargrip'),en=bw('engine');if(!seat||!gr||!en)throw new Error('moto sem ancoras');
+ return{geo,mats,paintIdx,paintRep,wheels,seat,gr,en}}
+function mkBike(cor){const B=BIKE,ms=B.mats.slice(),g=new T.Group();
+ if(B.paintRep){const pm=B.paintRep.clone();pm.color.setHex(cor);B.paintIdx.forEach(i=>ms[i]=pm)}
+ const body=new T.Mesh(B.geo,ms);g.add(body);const wh=[];B.wheels.forEach(w=>{const c=w.wc.clone(true);g.add(c);if(w.ok)wh.push({o:c,q0:c.quaternion.clone()})});return{g,wh}}
 
-/* ---------- piloto: pele estatica -> malha com ossos, sentada na moto ---------- */
-async function mkRider(key,Bk){
- const s0=await parse(b64(window.__NPCS[key]));if(!s0)return null;
- const nm=n=>s0.getObjectByName(n.replace(/ /g,'_')),H=new T.Group(),Wr=new T.Group();Wr.add(s0);H.add(Wr);H.updateMatrixWorld(true);
- const gp=n=>{const o=nm(n);return o?wpos(o):null};
- const pel=gp('Pelvis'),hd=gp('Head'),fl=gp('L Foot'),tl=gp('L Toe0');if(!pel||!hd||!fl||!tl)return null;
- /* alinha: cima = +Y, frente (dedos do pe) = +Z */
+/* ---------- pele: alinhar, pesos dos ossos (uma vez por skin) ---------- */
+const NB=['Pelvis','Spine','Spine1','Neck','Head','Bip01 L Clavicle','L UpperArm','L ForeArm','L Hand','Bip01 R Clavicle','R UpperArm','R ForeArm','R Hand','L Thigh','L Calf','L Foot','R Thigh','R Calf','R Foot'];
+const FIM={'Pelvis':'Spine','Spine':'Spine1','Spine1':'Neck','Neck':'Head','Bip01 L Clavicle':'L UpperArm','L UpperArm':'L ForeArm','L ForeArm':'L Hand','L Hand':'L Finger01','Bip01 R Clavicle':'R UpperArm','R UpperArm':'R ForeArm','R ForeArm':'R Hand','R Hand':'R Finger01','L Thigh':'L Calf','L Calf':'L Foot','L Foot':'L Toe0','R Thigh':'R Calf','R Calf':'R Foot','R Foot':'R Toe0'};
+const NM=(root,n)=>root.getObjectByName(n.replace(/ /g,'_'));
+async function prepSkin(key){
+ const s0=await parse(b64(window.__NPCS[key]));if(!s0)throw new Error('skin '+key+' nao carregou');
+ const H=new T.Group(),Wr=new T.Group();Wr.add(s0);H.add(Wr);H.updateMatrixWorld(true);const gp=n=>{const o=NM(s0,n);return o?wpos(o):null};
+ const pel=gp('Pelvis'),hd=gp('Head'),fl=gp('L Foot'),tl=gp('L Toe0');if(!pel||!hd||!fl||!tl)throw new Error('skin '+key+' sem ossos');
  const up=hd.clone().sub(pel).normalize(),fw=tl.clone().sub(fl);fw.addScaledVector(up,-fw.dot(up)).normalize();
  Wr.quaternion.setFromRotationMatrix(new T.Matrix4().makeBasis(V().crossVectors(up,fw).normalize(),up,fw)).invert();
  Wr.updateMatrixWorld(true);let bb=new T.Box3().setFromObject(Wr);Wr.scale.setScalar(CFG.alt/(bb.max.y-bb.min.y));Wr.updateMatrixWorld(true);
  bb=new T.Box3().setFromObject(Wr);Wr.position.set(-(bb.max.x+bb.min.x)/2,-bb.min.y,-(bb.max.z+bb.min.z)/2);H.updateMatrixWorld(true);
- /* ossos que movem a malha */
- const NB=['Pelvis','Spine','Spine1','Neck','Head','Bip01 L Clavicle','L UpperArm','L ForeArm','L Hand','Bip01 R Clavicle','R UpperArm','R ForeArm','R Hand','L Thigh','L Calf','L Foot','R Thigh','R Calf','R Foot'];
- const FIM={'Pelvis':'Spine','Spine':'Spine1','Spine1':'Neck','Neck':'Head','Bip01 L Clavicle':'L UpperArm','L UpperArm':'L ForeArm','L ForeArm':'L Hand','L Hand':'L Finger01','Bip01 R Clavicle':'R UpperArm','R UpperArm':'R ForeArm','R ForeArm':'R Hand','R Hand':'R Finger01','L Thigh':'L Calf','L Calf':'L Foot','L Foot':'L Toe0','R Thigh':'R Calf','R Calf':'R Foot','R Foot':'R Toe0'};
- const bones=NB.map(nm),seg=NB.map(n=>{const a=gp(n),b=FIM[n]?gp(FIM[n]):a.clone().add(up.clone().multiplyScalar(.25*Wr.scale.x)),d=b.clone().sub(a),L2=Math.max(d.lengthSq(),1e-6);return{a,d,L2}});
- if(bones.some(b=>!b))return null;
+ const seg=NB.map(n=>{const a=gp(n),b=FIM[n]?gp(FIM[n]):a.clone().add(V(0,.25,0)),d=b.clone().sub(a);return{a,d,L2:Math.max(d.lengthSq(),1e-6)}});
  const ptSeg=(p,s)=>{const t=Math.max(0,Math.min(1,p.clone().sub(s.a).dot(s.d)/s.L2));return p.distanceTo(s.a.clone().addScaledVector(s.d,t))};
- const skel=new T.Skeleton(bones),subs=[];s0.traverse(m=>{if(m.isMesh)subs.push(m)});
+ const subs=[];s0.traverse(m=>{if(m.isMesh)subs.push(m)});const geoms=[],mats=[];
  subs.forEach(m=>{const g=m.geometry.clone(),pa=g.attributes.position,N=pa.count,ix=new Uint16Array(N*4),wt=new Float32Array(N*4),p=V();
   for(let i=0;i<N;i++){p.fromBufferAttribute(pa,i).applyMatrix4(m.matrixWorld);let d1=1e9,k1=0,d2=1e9,k2=0;
    for(let k=0;k<seg.length;k++){const d=ptSeg(p,seg[k]);if(d<d1){d2=d1;k2=k1;d1=d;k1=k}else if(d<d2){d2=d;k2=k}}
    ix[i*4]=k1;wt[i*4]=1;if(d2<d1*1.6+.02){const w1=1/Math.pow(d1+.01,2),w2=1/Math.pow(d2+.01,2);ix[i*4+1]=k2;wt[i*4]=w1/(w1+w2);wt[i*4+1]=w2/(w1+w2)}}
-  g.setAttribute('skinIndex',new T.Uint16BufferAttribute(ix,4));g.setAttribute('skinWeight',new T.Float32BufferAttribute(wt,4));
+  g.setAttribute('skinIndex',new T.Uint16BufferAttribute(ix,4));g.setAttribute('skinWeight',new T.Float32BufferAttribute(wt,4));geoms.push(g);
   const so=m.material;if(so.map){so.map.encoding=T.LinearEncoding;so.map.needsUpdate=true}
-  const mt=new T.MeshLambertMaterial({map:so.map||null,color:so.map?0xffffff:so.color,alphaTest:so.map?.5:0,side:T.DoubleSide,skinning:true});
-  const sm=new T.SkinnedMesh(g,mt);sm.frustumCulled=false;sm.position.copy(m.position);sm.quaternion.copy(m.quaternion);sm.scale.copy(m.scale);
+  mats.push(new T.MeshLambertMaterial({map:so.map||null,color:so.map?0xffffff:so.color,alphaTest:so.map?.5:0,side:T.DoubleSide,skinning:true}))});
+ return{H,geoms,mats,sL:Math.sign(gp('L Thigh').x)||1}}
+/* um piloto sentado na moto (clona a pele alinhada e faz a pose) */
+function mkRider(S){
+ const H=S.H.clone(true),subs=[];H.traverse(m=>{if(m.isMesh)subs.push(m)});H.updateMatrixWorld(true);
+ const bones=NB.map(n=>NM(H,n)),skel=new T.Skeleton(bones);
+ subs.forEach((m,i)=>{const sm=new T.SkinnedMesh(S.geoms[i],S.mats[i]);sm.frustumCulled=false;sm.position.copy(m.position);sm.quaternion.copy(m.quaternion);sm.scale.copy(m.scale);
   m.parent.add(sm);m.parent.remove(m);sm.updateMatrixWorld(true);sm.bind(skel,sm.matrixWorld)});
- /* ---- ancoras na moto (espaco da moto) ---- */
- const bw=n=>{const o=Bk.getObjectByName(n);return o?wpos(o):null},seat=bw('ped_frontseat'),gr=bw('bargrip'),en=bw('engine');
- if(!seat||!gr||!en)return null;
- const sL=Math.sign(gp('L Thigh').x)||1;                                   /* lado (x) da perna esquerda */
- /* ---- pose sentada ---- */
+ const nm=n=>NM(H,n),B=BIKE,sL=S.sL;
  aim(H,nm('Spine'),nm('Spine1'),V(0,.93,.35));aim(H,nm('Spine1'),nm('Neck'),V(0,.92,.38));aim(H,nm('Neck'),nm('Head'),V(0,.97,.22));rotW(H,nm('Head'),V(1,0,0),-.3);
- const P0=wpos(nm('Pelvis')),T0=seat.clone().add(V(0,CFG.sentaY,CFG.sentaZ));H.position.copy(T0.clone().sub(P0));H.updateMatrixWorld(true);
- const rs=p=>p.clone().sub(H.position);                                      /* moto -> espaco do piloto */
- [['L',sL],['R',-sL]].forEach(([S,sd])=>{
-  ik(H,nm(S+' Thigh'),nm(S+' Calf'),nm(S+' Foot'),rs(en.clone().add(V(sd*CFG.pe[0],CFG.pe[1],CFG.pe[2]))),V(sd*.3,.1,1));
-  aim(H,nm(S+' Foot'),nm(S+' Toe0'),V(0,-.2,1));
-  ik(H,nm(S+' UpperArm'),nm(S+' ForeArm'),nm(S+' Hand'),rs(V(sd*Math.abs(gr.x),gr.y,gr.z)),V(sd*.5,-1,-.2))});
+ const P0=wpos(nm('Pelvis'));H.position.copy(B.seat.clone().add(V(0,CFG.sentaY,CFG.sentaZ)).sub(P0));H.updateMatrixWorld(true);
+ const rs=p=>p.clone().sub(H.position);
+ [['L',sL],['R',-sL]].forEach(([s,sd])=>{
+  ik(H,nm(s+' Thigh'),nm(s+' Calf'),nm(s+' Foot'),rs(B.en.clone().add(V(sd*CFG.pe[0],CFG.pe[1],CFG.pe[2]))),V(sd*.3,.1,1));
+  aim(H,nm(s+' Foot'),nm(s+' Toe0'),V(0,-.2,1));
+  ik(H,nm(s+' UpperArm'),nm(s+' ForeArm'),nm(s+' Hand'),rs(V(sd*Math.abs(B.gr.x),B.gr.y,B.gr.z)),V(sd*.5,-1,-.2))});
  return H}
 
-/* ---------- peca final: moto + piloto ---------- */
+/* ---------- NPC = moto + piloto ---------- */
+const SK={};
 async function mkNpc(i){
- const Bk=mkBike(CFG.cores[i]),H=await mkRider(CFG.ids[i],Bk);if(!H)return null;
- const g=new T.Group(),lean=new T.Group();g.rotation.order='YXZ';lean.add(Bk);lean.add(H);g.add(lean);g.visible=false;sc.add(g);
- const wh=['wheel_front','wheel_rear'].map(n=>{const o=Bk.getObjectByName(n);if(!o)return null;Bk.updateMatrixWorld(true);
-  if(new T.Box3().setFromObject(o).getCenter(V()).distanceTo(wpos(o))>.08)return null;
-  return{o,axis:V(1,0,0).applyQuaternion(wq(o.parent).invert()).normalize(),q0:o.quaternion.clone()}}).filter(Boolean);
- return{g,lean,wh,x:0,y:0,z:0,h:0,v:0,vt:CFG.vel[i],tw:0,t:0,stuck:0,on:false,ang:0,bank:0,pit:0,retry:0}}
+ const sid=CFG.ids[i%CFG.ids.length];if(!SK[sid])SK[sid]=await prepSkin(sid);
+ const bk=mkBike(CFG.cores[i%CFG.cores.length]),H=mkRider(SK[sid]),g=new T.Group(),lean=new T.Group();g.rotation.order='YXZ';lean.add(bk.g);lean.add(H);g.add(lean);g.visible=false;sc.add(g);
+ return{g,lean,wh:bk.wh,i,x:0,y:0,z:0,h:0,v:0,vt:CFG.velMin+Math.random()*(CFG.velMax-CFG.velMin),tw:0,t:0,stuck:0,on:false,ang:0,bank:0,pit:0,retry:Math.random()*.5}}
 
 /* ---------- IA ---------- */
 const ray=(x,y,z,a,d)=>{try{const r=GX.getCOL().ray(x,y,z,Math.sin(a),0,Math.cos(a),d);return(r>=.05&&r<d)?r:d}catch(e){return d}};
 const gnd=(x,z,y,f)=>{try{return GX.groundAt(x,z,y,f)}catch(e){return null}};
-function place(n,P){for(let k=0;k<20;k++){const a=Math.random()*6.283,r=20+Math.random()*30,x=P.x+Math.sin(a)*r,z=P.z+Math.cos(a)*r,y=gnd(x,z,P.y+25,60);
-  if(y===null||Math.abs(y-P.y)>8)continue;const h=Math.random()*6.283;if(ray(x,y+.7,z,h,5)<5)continue;
-  n.x=x;n.y=y;n.z=z;n.h=h;n.v=0;n.stuck=0;n.on=true;return}
+function place(n,P){for(let k=0;k<14;k++){const a=Math.random()*6.283,r=CFG.rMin+Math.random()*(CFG.rMax-CFG.rMin),x=P.x+Math.sin(a)*r,z=P.z+Math.cos(a)*r,y=gnd(x,z,P.y+6,20);
+  if(y===null)continue;let bh=0,bd=-1;for(let j=0;j<8;j++){const hh=j*Math.PI/4+Math.random()*.3,d=ray(x,y+.7,z,hh,25);if(d>bd){bd=d;bh=hh}}
+  if(bd<12)continue;n.x=x;n.y=y;n.z=z;n.h=bh;n.v=0;n.stuck=0;n.on=true;n.pit=0;return}
  n.on=false}
+let FR=0;
 function step(n,dt,P){
- if(!n.on||Math.hypot(n.x-P.x,n.z-P.z)>CFG.dist){n.g.visible=false;if((n.retry-=dt)<=0){n.retry=.7;place(n,P)}if(!n.on)return}
- n.t-=dt;if(n.t<=0){n.t=2+Math.random()*3;n.tw=(Math.random()-.5)*.8}
- const look=4+n.v*.5,f=ray(n.x,n.y+.7,n.z,n.h,look),l=ray(n.x,n.y+.7,n.z,n.h+.6,look),r=ray(n.x,n.y+.7,n.z,n.h-.6,look);
- let turn=n.tw,sp=n.vt;
- if(f<look){turn=(l>r?1:-1)*2.4;sp=Math.max(2.5,f*1.1)}else if(l<look*.6)turn=-1.2;else if(r<look*.6)turn=1.2;
+ const dd=Math.hypot(n.x-P.x,n.z-P.z);
+ if(!n.on||dd>CFG.dist){n.g.visible=false;n.on=false;if((n.retry-=dt)<=0){n.retry=.5;place(n,P)}if(!n.on)return}
+ if(dd>CFG.vis){n.g.visible=false;return}
+ const far=dd>60;if(far&&((FR+n.i)%3))return;if(far)dt*=3;
+ n.t-=dt;if(n.t<=0){n.t=2+Math.random()*3;n.tw=(Math.random()-.5)*.5}
+ const look=4+n.v*.5,f=ray(n.x,n.y+.7,n.z,n.h,look);let turn=n.tw,sp=n.vt;
+ if(f<look){const l=ray(n.x,n.y+.7,n.z,n.h+.6,look),r=ray(n.x,n.y+.7,n.z,n.h-.6,look);turn=(l>r?1:-1)*2.4;sp=Math.max(2.5,f*1.1)}
  const ga=gnd(n.x+Math.sin(n.h)*3,n.z+Math.cos(n.h)*3,n.y+1.5,4);
  if(ga===null||ga-n.y>.9||n.y-ga>1.6){turn=(n.tw>0?1:-1)*2.6;sp=2.5;n.stuck+=dt}else n.stuck=Math.max(0,n.stuck-dt*.5);
  n.h+=turn*dt;n.v+=(sp-n.v)*Math.min(1,dt*1.5);
  const nx=n.x+Math.sin(n.h)*n.v*dt,nz=n.z+Math.cos(n.h)*n.v*dt,gy=gnd(nx,nz,n.y+1.5,4);
  if(gy===null){n.v=0;n.stuck+=dt}else{n.x=nx;n.z=nz;n.y+=(gy-n.y)*Math.min(1,dt*12)}
- if(n.stuck>4){n.on=false;n.retry=0;return}
- const gf=gnd(n.x+Math.sin(n.h)*1.1,n.z+Math.cos(n.h)*1.1,n.y+1.5,4),gb=gnd(n.x-Math.sin(n.h)*1.1,n.z-Math.cos(n.h)*1.1,n.y+1.5,4);
- if(gf!==null&&gb!==null)n.pit+=((-Math.atan2(gf-gb,2.2))-n.pit)*Math.min(1,dt*8);
+ if(n.stuck>4){n.on=false;n.retry=0;n.g.visible=false;return}
+ const gf=gnd(n.x+Math.sin(n.h)*1.1,n.z+Math.cos(n.h)*1.1,n.y+1.5,4);if(gf!==null)n.pit+=((-Math.atan2(gf-n.y,1.1))-n.pit)*Math.min(1,dt*8);
  n.bank+=((-turn*n.v*.035)-n.bank)*Math.min(1,dt*5);n.bank=Math.max(-.5,Math.min(.5,n.bank));
  n.g.position.set(n.x,n.y,n.z);n.g.rotation.set(n.pit,n.h,0);n.lean.rotation.z=n.bank;n.g.visible=true;
- n.ang=(n.ang+n.v*dt/.37)%6.2831853;const qa=Q();n.wh.forEach(w=>w.o.quaternion.copy(qa.setFromAxisAngle(w.axis,n.ang)).multiply(w.q0))}
+ if(!far){n.ang=(n.ang+n.v*dt/.37)%6.2831853;const qa=Q();n.wh.forEach(w=>w.o.quaternion.copy(qa.setFromAxisAngle(V(1,0,0),n.ang)).multiply(w.q0))}}
 
-/* ---------- liga tudo ---------- */
-let busy=false;
+/* ---------- liga tudo (so comeca quando voce entra no modo jogo) ---------- */
+let state=0;/* 0 esperando, 1 montando, 2 pronto, 3 falhou */
+async function init(){
+ state=1;try{
+  if(!window.__NPCS)throw new Error('falta dados_npcs.js');if(!T.GLTFLoader)throw new Error('sem GLTFLoader');
+  GX=window.__GX;sc=GX.sc;BIKE=prepBike();let ok=0,err='';
+  for(let i=0;i<CFG.total;i++){try{const n=await mkNpc(i);if(n){NPCS.push(n);ok++}}catch(e){err=String(e&&e.message||e);console.warn('NPC moto',i,e)}await wait(25)}
+  if(!ok)throw new Error(err||'nenhum montou');state=2;toast('🏍 '+ok+' NPCs de moto no mapa',5000)}
+ catch(e){state=3;console.warn('NPCs de moto:',e);toast('NPCs de moto falharam: '+(e&&e.message||e),12000)}}
 function tick(dt){
- if(!GX||!NPCS.length)return;const on=document.body.classList.contains('gsair');
- if(!on){NPCS.forEach(n=>n.g.visible=false);return}
- const d=Math.min(dt||.016,.05),P=GX.P;NPCS.forEach(n=>step(n,d,P))}
-const w=setInterval(async()=>{
- if(busy||!window.__GX||!window.__MOTOROOT||!window.__NPCS||!T.GLTFLoader)return;busy=true;clearInterval(w);
- GX=window.__GX;sc=GX.sc;
- for(let i=0;i<CFG.ids.length;i++){try{const n=await mkNpc(i);if(n)NPCS.push(n);else console.warn('NPC moto',CFG.ids[i],'nao montou')}catch(e){console.warn('NPC moto',CFG.ids[i],e)}}
- const prev=window.__SCT;window.__SCT=dt=>{if(prev)prev(dt);try{tick(dt)}catch(e){}}},600);
+ if(!document.body.classList.contains('gsair')){NPCS.forEach(n=>n.g.visible=false);return}
+ if(state===0){if(window.__GX&&window.__MOTOROOT&&window.__NPCS)init();return}
+ if(state!==2)return;FR++;const d=Math.min(dt||.016,.05),P=GX.P;NPCS.forEach(n=>step(n,d,P))}
+const hook=setInterval(()=>{if(!window.__SCT)return;clearInterval(hook);const prev=window.__SCT;window.__SCT=dt=>{if(prev)prev(dt);try{tick(dt)}catch(e){}}},400);
 })();
 </script>
 </body></html>
